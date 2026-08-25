@@ -68,11 +68,11 @@ bool AudioEncoderFFmpegPrivate::open()
 {
     if (codec_name.isEmpty()) {
         // copy ctx from muxer by copyAVCodecContext
-        AVCodec *codec = avcodec_find_encoder(avctx->codec_id);
+        const AVCodec *codec = avcodec_find_encoder(avctx->codec_id);
         AV_ENSURE_OK(avcodec_open2(avctx, codec, &dict), false);
         return true;
     }
-    AVCodec *codec = avcodec_find_encoder_by_name(codec_name.toUtf8().constData());
+    const AVCodec *codec = avcodec_find_encoder_by_name(codec_name.toUtf8().constData());
     if (!codec) {
         const AVCodecDescriptor* cd = avcodec_descriptor_get_by_name(codec_name.toUtf8().constData());
         if (cd) {
@@ -91,38 +91,45 @@ bool AudioEncoderFFmpegPrivate::open()
 
     // reset format_used to user defined format. important to update default format if format is invalid
     format_used = format;
+    /*
+     * 지원 목록을 한 번씩만 묻는다. **NULL 일 수 있다** - 예전에는 "비어 있다",
+     * FFmpeg 7.1 부터는 "제한이 없다" 도 NULL 이다. 아래 else 가 그 경우다.
+     */
+    const int *samplerates = qtav_codec_samplerates(codec);
+    const AVSampleFormat *samplefmts = qtav_codec_sample_fmts(codec);
+
     if (format.sampleRate() <= 0) {
-        if (codec->supported_samplerates) {
-            qDebug("use first supported sample rate: %d", codec->supported_samplerates[0]);
-            format_used.setSampleRate(codec->supported_samplerates[0]);
+        if (samplerates && samplerates[0]) {
+            qDebug("use first supported sample rate: %d", samplerates[0]);
+            format_used.setSampleRate(samplerates[0]);
         } else {
             qWarning("sample rate and supported sample rate are not set. use 44100");
             format_used.setSampleRate(44100);
         }
     }
     if (format.sampleFormat() == AudioFormat::SampleFormat_Unknown) {
-        if (codec->sample_fmts) {
-            qDebug("use first supported sample format: %d", codec->sample_fmts[0]);
-            format_used.setSampleFormatFFmpeg((int)codec->sample_fmts[0]);
+        if (samplefmts && samplefmts[0] != AV_SAMPLE_FMT_NONE) {
+            qDebug("use first supported sample format: %d", samplefmts[0]);
+            format_used.setSampleFormatFFmpeg((int)samplefmts[0]);
         } else {
             qWarning("sample format and supported sample format are not set. use s16");
             format_used.setSampleFormat(AudioFormat::SampleFormat_Signed16);
         }
     }
     if (format.channelLayout() == AudioFormat::ChannelLayout_Unsupported) {
-        if (codec->channel_layouts) {
+        const int64_t first_cl = qtav_codec_first_ch_layout(codec);
+        if (first_cl) {
             char cl[128];
-            av_get_channel_layout_string(cl, sizeof(cl), -1, codec->channel_layouts[0]); //TODO: ff version
+            av_get_channel_layout_string(cl, sizeof(cl), -1, (uint64_t)first_cl);
             qDebug("use first supported channel layout: %s", cl);
-            format_used.setChannelLayoutFFmpeg((qint64)codec->channel_layouts[0]);
+            format_used.setChannelLayoutFFmpeg((qint64)first_cl);
         } else {
             qWarning("channel layout and supported channel layout are not set. use stereo");
             format_used.setChannelLayout(AudioFormat::ChannelLayout_Stereo);
         }
     }
     avctx->sample_fmt = (AVSampleFormat)format_used.sampleFormatFFmpeg();
-    avctx->channel_layout = format_used.channelLayoutFFmpeg();
-    avctx->channels = format_used.channels();
+    QTAV_SET_CH_LAYOUT(avctx, format_used.channelLayoutFFmpeg());
     avctx->sample_rate = format_used.sampleRate();
     avctx->bits_per_raw_sample = format_used.bytesPerSample()*8;
 
@@ -159,7 +166,6 @@ bool AudioEncoderFFmpegPrivate::open()
 
 bool AudioEncoderFFmpegPrivate::close()
 {
-    AV_ENSURE_OK(avcodec_close(avctx), false);
     return true;
 }
 
@@ -182,7 +188,7 @@ bool AudioEncoderFFmpeg::encode(const AudioFrame &frame)
         f = av_frame_alloc();
         const AudioFormat fmt(frame.format());
         f->format = fmt.sampleFormatFFmpeg();
-        f->channel_layout = fmt.channelLayoutFFmpeg();
+        QTAV_SET_CH_LAYOUT(f, fmt.channelLayoutFFmpeg());
         // f->channels = fmt.channels(); //remove? not availale in libav9
         // must be (not the last frame) exactly frame_size unless CODEC_CAP_VARIABLE_FRAME_SIZE is set (frame_size==0)
         // TODO: mpv use pcmhack for avctx.frame_size==0. can we use input frame.samplesPerChannel?
@@ -199,12 +205,18 @@ bool AudioEncoderFFmpeg::encode(const AudioFrame &frame)
             f->extended_data[i] = (uint8_t*)frame.constBits(i);
         }
     }
+    /*
+     * **패킷은 lavc 가 잡는다.**
+     *
+     * 옛 avcodec_encode_* 는 부르는 쪽이 준 버퍼에 써 줬다. 새 API 는 언제나
+     * 제가 잡아 주므로 d.buffer 를 미리 물려 봐야 무시된다. 대신 다 쓰고
+     * 놓아 줘야 한다 - Packet::fromAVPacket 이 av_packet_ref 로 제 참조를
+     * 따로 잡으므로 여기서 놓아도 안전하다.
+     */
     AVPacket pkt;
-    av_init_packet(&pkt);
-    pkt.data = (uint8_t*)d.buffer.constData(); //NULL
-    pkt.size = d.buffer.size(); //0
+    memset(&pkt, 0, sizeof(pkt));
     int got_packet = 0;
-    int ret = avcodec_encode_audio2(d.avctx, &pkt, f, &got_packet);
+    int ret = qtav_encode_frame(d.avctx, &pkt, f, &got_packet);
     av_frame_free(&f);
     if (ret < 0) {
         //qWarning("error avcodec_encode_audio2: %s" ,av_err2str(ret));
@@ -219,6 +231,8 @@ bool AudioEncoderFFmpeg::encode(const AudioFrame &frame)
     }
    // qDebug("enc avpkt.pts: %lld, dts: %lld.", pkt.pts, pkt.dts);
     d.packet = Packet::fromAVPacket(&pkt, av_q2d(d.avctx->time_base));
+    // fromAVPacket 이 제 참조를 잡았다. 우리 몫은 여기서 놓는다
+    av_packet_unref(&pkt);
    // qDebug("enc packet.pts: %.3f, dts: %.3f.", d.packet.pts, d.packet.dts);
     return true;
 }

@@ -448,7 +448,7 @@ void LibAVFilterAudio::process(Statistics *statistics, AudioFrame *frame)
     const AVFrame *f = ref->frame();
     AudioFormat fmt;
     fmt.setSampleFormatFFmpeg(f->format);
-    fmt.setChannelLayoutFFmpeg(f->channel_layout);
+    fmt.setChannelLayoutFFmpeg(QTAV_CH_LAYOUT(f));
     fmt.setSampleRate(f->sample_rate);
     if (!fmt.isValid()) {// need more data to decode to get a frame
         return;
@@ -520,9 +520,17 @@ bool LibAVFilter::Private::pushAudioFrame(Frame *frame, bool changed, const QStr
     const AudioFormat afmt(af->format());
     avframe->pts = frame->timestamp() * 1000000.0; // time_base is 1/1000000
     avframe->sample_rate = afmt.sampleRate();
-    avframe->channel_layout = afmt.channelLayoutFFmpeg();
+    QTAV_SET_CH_LAYOUT(avframe, afmt.channelLayoutFFmpeg());
+/*
+ * 채널 수를 따로 넣던 자리다. av_buffersrc_write_frame 이 채널 수와 배치를
+ * 둘 다 보기 때문에 옛 API 에서는 둘을 각각 넣어야 했다.
+ *
+ * FFmpeg 7.0 부터는 **둘이 한 구조체**라 위 QTAV_SET_CH_LAYOUT 하나로 같이 정해진다.
+ */
+#if LIBAVUTIL_VERSION_MAJOR < 59
 #if QTAV_USE_FFMPEG(LIBAVCODEC) || QTAV_USE_FFMPEG(LIBAVUTIL) //AVFrame was in avcodec
-    avframe->channels = afmt.channels(); //MUST set because av_buffersrc_write_frame will compare channels and layout
+    avframe->channels = afmt.channels();
+#endif
 #endif
     avframe->format = (AVSampleFormat)afmt.sampleFormatFFmpeg();
     avframe->nb_samples = af->samplesPerChannel();

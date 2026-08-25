@@ -195,7 +195,9 @@ DEFINE_IID(IXAudio2,        8bcf1f58, 9fe7, 4583, 8a, c6, e2, ad, c4, 65, c8, bb
 
 // NOTE: XAUDIO2_DEBUG_ENGINE is NOT defined in winsdk!!!
 
-#   define XAUDIO2_DEBUG_ENGINE            0x0001        // Used in XAudio2Create on Windows only
+#   ifndef XAUDIO2_DEBUG_ENGINE
+#   define XAUDIO2_DEBUG_ENGINE            0x0001
+#   endif // Used in XAudio2Create on Windows only
 
 HRESULT __stdcall XAudio2Create(__deref_out IXAudio2** ppXAudio2,
                                 UINT32 Flags X2DEFAULT(0),

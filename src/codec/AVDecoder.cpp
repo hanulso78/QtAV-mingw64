@@ -27,7 +27,7 @@
 
 namespace QtAV {
 
-static AVCodec* get_codec(const QString &name, const QString& hwa, AVCodecID cid)
+static const AVCodec* get_codec(const QString &name, const QString& hwa, AVCodecID cid)
 {
     QString fullname(name);
     if (name.isEmpty()) {
@@ -35,7 +35,7 @@ static AVCodec* get_codec(const QString &name, const QString& hwa, AVCodecID cid
             return avcodec_find_decoder(cid);
         fullname = QString("%1_%2").arg(avcodec_get_name(cid)).arg(hwa);
     }
-    AVCodec *codec = avcodec_find_decoder_by_name(fullname.toUtf8().constData());
+    const AVCodec *codec = avcodec_find_decoder_by_name(fullname.toUtf8().constData());
     if (codec)
         return codec;
     const AVCodecDescriptor* cd = avcodec_descriptor_get_by_name(fullname.toUtf8().constData());
@@ -76,7 +76,7 @@ bool AVDecoder::open()
         return false;
     }
     const QString hwa = property("hwaccel").toString();
-    AVCodec* codec = get_codec(codecName(), hwa, d.codec_ctx->codec_id);
+    const AVCodec* codec = get_codec(codecName(), hwa, d.codec_ctx->codec_id);
     if (!codec) { // TODO: can be null for none-ffmpeg based decoders
         QString es(tr("No codec could be found for '%1'"));
         if (d.codec_name.isEmpty()) {
@@ -106,6 +106,9 @@ bool AVDecoder::open()
     // hwa extra init can be here
     if (!d.open()) {
         d.close();
+        const QString es(tr("Failed to prepare codec '%1'").arg(QLatin1String(codec->name)));
+        qWarning() << es;
+        Q_EMIT error(AVError(AVError::CodecError, es));
         return false;
     }
     // CODEC_FLAG_OUTPUT_CORRUPT, CODEC_FLAG2_SHOW_ALL?
@@ -115,7 +118,17 @@ bool AVDecoder::open()
     // TODO: only open for ff decoders
     //av_dict_set(&d.dict, "lowres", "1", 0);
     // dict is used for a specified AVCodec options (priv_class), av_opt_set_xxx(avctx) is only for avctx
-    AV_ENSURE_OK(avcodec_open2(d.codec_ctx, codec, d.options.isEmpty() ? NULL : &d.dict), false);
+    const int ret = avcodec_open2(d.codec_ctx, codec, d.options.isEmpty() ? NULL : &d.dict);
+    if (ret < 0) {
+        char str[AV_ERROR_MAX_STRING_SIZE];
+        memset(str, 0, sizeof(str));
+        av_strerror(ret, str, sizeof(str));
+        const QString es(tr("Failed to open codec '%1': %2")
+                .arg(QLatin1String(codec->name)).arg(QLatin1String(str)));
+        qWarning() << es;
+        Q_EMIT error(AVError(AVError::CodecError, es));
+        return false;
+    }
     d.is_open = true;
     static const char* thread_name[] = { "Single", "Frame", "Slice"};
     qDebug("%s thread type: %s, count: %d", metaObject()->className(), thread_name[d.codec_ctx->active_thread_type], d.codec_ctx->thread_count);
@@ -133,9 +146,6 @@ bool AVDecoder::close()
     flush();
     d.close();
     // TODO: reset config?
-    if (d.codec_ctx) {
-        AV_ENSURE_OK(avcodec_close(d.codec_ctx), false);
-    }
     return true;
 }
 
@@ -180,7 +190,9 @@ void AVDecoder::setCodecContext(void *codecCtx)
         qWarning("avcodec_alloc_context3 failed");
         return;
     }
-    AV_ENSURE_OK(avcodec_copy_context(d.codec_ctx, ctx));
+    AV_ENSURE_OK(qtav_copy_context(d.codec_ctx, ctx));
+    // 배치를 모르는 오디오는 여기서 채운다. 프레임이 이걸 물려받는다
+    qtav_fix_ch_layout(d.codec_ctx);
 }
 
 //TODO: reset other parameters?

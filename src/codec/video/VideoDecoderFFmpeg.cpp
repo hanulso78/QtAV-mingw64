@@ -208,7 +208,12 @@ public:
         av_opt_set_int(codec_ctx, "skip_frame", (int64_t)skip_frame, 0);
         av_opt_set_int(codec_ctx, "threads", (int64_t)threads, 0);
         av_opt_set_int(codec_ctx, "thread_type", (int64_t)thread_type, 0);
+#ifndef QTAV_NO_VISMV
         av_opt_set_int(codec_ctx, "vismv", (int64_t)debug_mv, 0);
+#else
+        // vismv 는 FFmpeg 에서 없어졌다. 넣어 봐야 모르는 이름이라 무시된다
+        Q_UNUSED(debug_mv);
+#endif
         av_opt_set_int(codec_ctx, "bug", (int64_t)bug, 0);
         //CODEC_FLAG_EMU_EDGE: deprecated in ffmpeg >=? & libav>=10. always set by ffmpeg
 #if 0
@@ -220,7 +225,10 @@ public:
     // lavfilter
         //codec_ctx->slice_flags |= SLICE_FLAG_ALLOW_FIELD; //lavfilter
         //codec_ctx->strict_std_compliance = FF_COMPLIANCE_STRICT;
+#if LIBAVCODEC_VERSION_MAJOR < 59
+        // FFmpeg 5.0 에서 사라졌다. 그 동작이 기본이 되어 끌 수도 없다
         codec_ctx->thread_safe_callbacks = true;
+#endif
         switch (codec_ctx->codec_id) {
             case QTAV_CODEC_ID(MPEG4):
             case QTAV_CODEC_ID(H263):

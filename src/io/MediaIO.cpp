@@ -91,7 +91,14 @@ static int av_read(void *opaque, unsigned char *buf, int buf_size)
     return io->read((char*)buf, buf_size);
 }
 
+// 쓰기 콜백의 버퍼가 const 가 됐다. 읽기만 하므로 뜻은 그대로다.
+// FFmpeg 7.1 이 const 판을 넣고 FF_API_AVIO_WRITE_NONCONST 로 가려 뒀다가,
+// avformat 62(FFmpeg 8)에서 그게 실제로 켜졌다. 헤더가 쓰던 것과 같은 기준이다
+#if LIBAVFORMAT_VERSION_MAJOR >= 62
+static int av_write(void *opaque, const uint8_t *buf, int buf_size)
+#else
 static int av_write(void *opaque, unsigned char *buf, int buf_size)
+#endif
 {
     MediaIO* io = static_cast<MediaIO*>(opaque);
     return io->write((const char*)buf, buf_size);

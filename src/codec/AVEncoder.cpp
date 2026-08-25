@@ -146,7 +146,7 @@ void AVEncoder::copyAVCodecContext(void* ctx)
     AVCodecContext* c = static_cast<AVCodecContext*>(ctx);
     if (d.avctx) {
         // dest should be avcodec_alloc_context3(NULL)
-        AV_ENSURE_OK(avcodec_copy_context(d.avctx, c));
+        AV_ENSURE_OK(qtav_copy_context(d.avctx, c));
         d.is_open = false;
         return;
     }

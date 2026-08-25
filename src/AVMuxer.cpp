@@ -81,7 +81,7 @@ public:
     //copy the info, not parse the file when constructed, then need member vars
     QString file;
     QString file_orig;
-    AVOutputFormat *format;
+    const AVOutputFormat *format;
     QString format_forced;
     MediaIO *io;
 
@@ -94,7 +94,7 @@ public:
 
 AVStream *AVMuxer::Private::addStream(AVFormatContext* ctx, const QString &codecName, AVCodecID codecId)
 {
-    AVCodec *codec = NULL;
+    const AVCodec *codec = NULL;
     if (!codecName.isEmpty()) {
         codec = avcodec_find_encoder_by_name(codecName.toUtf8().constData());
         if (!codec) {
@@ -120,6 +120,12 @@ AVStream *AVMuxer::Private::addStream(AVFormatContext* ctx, const QString &codec
     // set by avformat if unset
     s->id = ctx->nb_streams - 1;
     s->time_base = kTB;
+#if LIBAVFORMAT_VERSION_MAJOR < 59
+    /*
+     * AVStream::codec 은 FFmpeg 5.0 에서 없어졌다. 새 lavf 에서는 스트림에 값을
+     * 넣는 길이 codecpar 뿐이고, 그건 인코더 문맥에서 통째로 옮긴다
+     * (prepareStreams). 여기서는 스트림만 만든다.
+     */
     AVCodecContext *c = s->codec;
     c->codec_id = codec->id;
     // Using codec->time_base is deprecated, but needed for older lavf.
@@ -127,6 +133,7 @@ AVStream *AVMuxer::Private::addStream(AVFormatContext* ctx, const QString &codec
     /* Some formats want stream headers to be separate. */
     if (ctx->oformat->flags & AVFMT_GLOBALHEADER)
         c->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+#endif
     // expose avctx to encoder and set properties in encoder?
     // list codecs for a given format in ui
     return s;
@@ -137,16 +144,29 @@ bool AVMuxer::Private::prepareStreams()
     audio_streams.clear();
     video_streams.clear();
     subtitle_streams.clear();
-    AVOutputFormat* fmt = format_ctx->oformat;
+    const AVOutputFormat* fmt = format_ctx->oformat;
     if (venc) {
         AVStream *s = addStream(format_ctx, venc->codecName(), fmt->video_codec);
         if (s) {
+#if LIBAVFORMAT_VERSION_MAJOR >= 59
+            /*
+             * **인코더 문맥에서 통째로 옮긴다.**
+             *
+             * AVStream::codec 이 없어져서 스트림에 값을 넣는 길이 codecpar 뿐이다.
+             * 아래에서 하나씩 넣던 값(비트율, 크기, 화소형식)은 인코더가 열릴 때
+             * 이미 제 문맥에 들어가 있으므로, 옮기는 편이 짧고 빠뜨릴 일도 없다.
+             */
+            AVCodecContext *venctx = (AVCodecContext*)venc->codecContext();
+            if (venctx)
+                avcodec_parameters_from_context(s->codecpar, venctx);
+#else
             AVCodecContext *c = s->codec;
             c->bit_rate = venc->bitRate();
             c->width = venc->width();
             c->height = venc->height();
             /// MUST set after encoder is open to ensure format is valid and the same
             c->pix_fmt = (AVPixelFormat)VideoFormat::pixelFormatToFFmpeg(venc->pixelFormat());
+#endif
 
             // Set avg_frame_rate based on encoder frame_rate
             s->avg_frame_rate = av_d2q(venc->frameRate(), venc->frameRate()*1001.0+2);
@@ -157,16 +177,20 @@ bool AVMuxer::Private::prepareStreams()
     if (aenc) {
         AVStream *s = addStream(format_ctx, aenc->codecName(), fmt->audio_codec);
         if (s) {
+            AVCodecContext *avctx = (AVCodecContext *) aenc->codecContext();
+#if LIBAVFORMAT_VERSION_MAJOR >= 59
+            // 영상 쪽과 같은 까닭. extradata 도 파라미터가 **복사해서** 가져간다
+            if (avctx)
+                avcodec_parameters_from_context(s->codecpar, avctx);
+#else
             AVCodecContext *c = s->codec;
             c->bit_rate = aenc->bitRate();
             /// MUST set after encoder is open to ensure format is valid and the same
             c->sample_rate = aenc->audioFormat().sampleRate();
             c->sample_fmt = (AVSampleFormat)aenc->audioFormat().sampleFormatFFmpeg();
-            c->channel_layout = aenc->audioFormat().channelLayoutFFmpeg();
-            c->channels = aenc->audioFormat().channels();
+            QTAV_SET_CH_LAYOUT(c, aenc->audioFormat().channelLayoutFFmpeg());
             c->bits_per_raw_sample = aenc->audioFormat().bytesPerSample()*8; // need??
 
-            AVCodecContext *avctx = (AVCodecContext *) aenc->codecContext();
 #if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(56,5,100)
             c->initial_padding = avctx->initial_padding;
 #else
@@ -176,6 +200,7 @@ bool AVMuxer::Private::prepareStreams()
                 c->extradata = avctx->extradata;
                 c->extradata_size = avctx->extradata_size;
             }
+#endif
 
             audio_streams.push_back(s->id);
         }
@@ -535,15 +560,15 @@ void AVMuxer::Private::applyOptionsForDict()
     if (options.contains(QStringLiteral("avformat")))
         opt = options.value(QStringLiteral("avformat"));
     Internal::setOptionsToDict(opt, &dict);
-    const auto type = opt.type();
-    if (type == QVariant::Map) {
+    const auto type = opt.typeId();
+    if (type == QMetaType::QVariantMap) {
         QVariantMap avformat_dict(opt.toMap());
         if (avformat_dict.contains(QStringLiteral("format_whitelist"))) {
             const QString fmts(avformat_dict[QStringLiteral("format_whitelist")].toString());
             if (!fmts.contains(QLatin1Char(',')) && !fmts.isEmpty())
                 format_forced = fmts; // reset when media changed
         }
-    } else if (type == QVariant::Hash) {
+    } else if (type == QMetaType::QVariantHash) {
         QVariantHash avformat_dict(opt.toHash());
         if (avformat_dict.contains(QStringLiteral("format_whitelist"))) {
             const QString fmts(avformat_dict[QStringLiteral("format_whitelist")].toString());

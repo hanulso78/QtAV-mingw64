@@ -35,7 +35,6 @@ class QIODevice;
 QT_END_NAMESPACE
 // TODO: force codec name. clean code
 namespace QtAV {
-class AVError;
 class MediaIO;
 class Q_AV_EXPORT AVDemuxer : public QObject
 {

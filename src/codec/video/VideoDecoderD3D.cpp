@@ -37,6 +37,28 @@ static bool check_ffmpeg_hevc_dxva2()
 #if !AVCODEC_STATIC_REGISTER
     avcodec_register_all();
 #endif
+
+#if LIBAVCODEC_VERSION_MAJOR >= 59
+    /*
+     * av_hwaccel_next 는 FFmpeg 5.0 에서 사라졌다. 이름으로 훑던 목록이
+     * **코덱마다 붙는 하드웨어 설정**으로 바뀌었으므로, HEVC 디코더에게
+     * 직접 물어본다. 이름 대신 화소 형식으로 가른다 - 그쪽이 규약이다.
+     */
+    const AVCodec *c = avcodec_find_decoder(QTAV_CODEC_ID(HEVC));
+    if (!c)
+        return false;
+
+    for (int i = 0; ; ++i) {
+        const AVCodecHWConfig *cfg = avcodec_get_hw_config(c, i);
+        if (!cfg)
+            break;
+
+        if (cfg->pix_fmt == AV_PIX_FMT_DXVA2_VLD || cfg->pix_fmt == AV_PIX_FMT_D3D11VA_VLD)
+            return true;
+    }
+
+    return false;
+#else
     AVHWAccel *hwa = av_hwaccel_next(0);
     while (hwa) {
         if (strncmp("hevc_dxva2", hwa->name, 10) == 0)
@@ -46,6 +68,7 @@ static bool check_ffmpeg_hevc_dxva2()
         hwa = av_hwaccel_next(hwa);
     }
     return false;
+#endif
 }
 
 bool isHEVCSupported()

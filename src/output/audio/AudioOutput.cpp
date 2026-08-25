@@ -433,7 +433,15 @@ bool AudioOutput::receiveData(const QByteArray &data, qreal pts)
                 ) {
             // TODO: af_volume needs samples_align to get nb_samples
             const int nb_samples = queue_data.size()/d.format.bytesPerSample();
-            quint8 *dst = (quint8*)queue_data.constData();
+            /*
+             * **data() 여야 한다.** constData() 는 떼어내지 않아서 여기 쓰면
+             * 남의 버퍼에 쓴다 - AudioThread 가 넘기는 것은
+             * QByteArray::fromRawData 로 만든 **디코딩된 프레임을 가리키는
+             * 껍데기**라, 소리 크기를 그 자리에서 곱하면 디코더/AVFrame 의
+             * 버퍼가 바뀐다. 바로 위 음소거 갈래는 fill() 이 떼어내므로
+             * 이미 제 사본에 쓰고 있다 - 두 갈래가 달랐다.
+             */
+            quint8 *dst = (quint8*)queue_data.data();
             d.scale_samples(dst, dst, nb_samples, d.volume_i, volume());
         }
     }

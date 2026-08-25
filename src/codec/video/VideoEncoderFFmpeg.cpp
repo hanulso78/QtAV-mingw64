@@ -116,11 +116,11 @@ bool VideoEncoderFFmpegPrivate::open()
     nb_encoded = 0LL;
     if (codec_name.isEmpty()) {
         // copy ctx from muxer by copyAVCodecContext
-        AVCodec *codec = avcodec_find_encoder(avctx->codec_id);
+        const AVCodec *codec = avcodec_find_encoder(avctx->codec_id);
         AV_ENSURE_OK(avcodec_open2(avctx, codec, &dict), false);
         return true;
     }
-    AVCodec *codec = avcodec_find_encoder_by_name(codec_name.toUtf8().constData());
+    const AVCodec *codec = avcodec_find_encoder_by_name(codec_name.toUtf8().constData());
     if (!codec) {
         const AVCodecDescriptor* cd = avcodec_descriptor_get_by_name(codec_name.toUtf8().constData());
         if (cd) {
@@ -141,9 +141,17 @@ bool VideoEncoderFFmpegPrivate::open()
     // reset format_used to user defined format. important to update default format if format is invalid
     format_used = VideoFormat::Format_Invalid;
     AVPixelFormat fffmt = (AVPixelFormat)format.pixelFormatFFmpeg();
-    if (codec->pix_fmts && format.isValid()) {
-        for (int i = 0; codec->pix_fmts[i] != AVPixelFormat(-1); ++i) {
-            if (fffmt == codec->pix_fmts[i]) {
+    /*
+     * 지원 형식 목록을 한 번만 묻는다.
+     *
+     * **NULL 일 수 있다.** 예전에는 codec->pix_fmts 가 비어 있다는 뜻이었고,
+     * FFmpeg 7.1 부터는 "제한이 없다" 는 뜻으로도 NULL 이 온다. 그래서 아래
+     * 첫 원소를 읽는 자리마다 반드시 확인한다 - 예전 코드는 [0] 을 그냥 읽었다.
+     */
+    const AVPixelFormat *pixfmts = qtav_codec_pix_fmts(codec);
+    if (pixfmts && format.isValid()) {
+        for (int i = 0; pixfmts[i] != AVPixelFormat(-1); ++i) {
+            if (fffmt == pixfmts[i]) {
                 format_used = format.pixelFormat();
                 break;
             }
@@ -151,8 +159,9 @@ bool VideoEncoderFFmpegPrivate::open()
     }
     //avctx->sample_aspect_ratio =
     AVPixelFormat hwfmt = AVPixelFormat(-1);
-    if (av_pix_fmt_desc_get(codec->pix_fmts[0])->flags & AV_PIX_FMT_FLAG_HWACCEL)
-        hwfmt = codec->pix_fmts[0];
+    if (pixfmts && pixfmts[0] != AVPixelFormat(-1)
+            && av_pix_fmt_desc_get(pixfmts[0])->flags & AV_PIX_FMT_FLAG_HWACCEL)
+        hwfmt = pixfmts[0];
     bool use_hwctx = false;
     if (hwfmt != AVPixelFormat(-1)) {
 #ifdef HAVE_AVHWCTX
@@ -205,16 +214,18 @@ bool VideoEncoderFFmpegPrivate::open()
         // TODO: check frame is hw frame
         if (hwfmt == AVPixelFormat(-1)) { // sw enc
             if (format_used == VideoFormat::Format_Invalid) {// requested format is not supported by sw enc
-                if (codec->pix_fmts) { //pix_fmts[0] is always a sw format here
-                    qDebug("use first supported pixel format '%d' for sw encoder", codec->pix_fmts[0]);
-                    format_used = VideoFormat::pixelFormatFromFFmpeg((int)codec->pix_fmts[0]);
+                if (pixfmts && pixfmts[0] != AVPixelFormat(-1)) { //pix_fmts[0] is always a sw format here
+                    qDebug("use first supported pixel format '%d' for sw encoder", pixfmts[0]);
+                    format_used = VideoFormat::pixelFormatFromFFmpeg((int)pixfmts[0]);
                 }
             }
         } else {
             if (format_used == VideoFormat::Format_Invalid) { // requested format is not supported by hw enc
-                qDebug("use first supported sw pixel format '%d' for hw encoder", codec->pix_fmts[1]);
-                if (codec->pix_fmts && codec->pix_fmts[1] != AVPixelFormat(-1))
-                    format_used = VideoFormat::pixelFormatFromFFmpeg(codec->pix_fmts[1]);
+                // 목록을 먼저 보고 찍는다. 예전에는 없는 [1] 을 로그에 먼저 읽었다
+                if (pixfmts && pixfmts[0] != AVPixelFormat(-1) && pixfmts[1] != AVPixelFormat(-1)) {
+                    qDebug("use first supported sw pixel format '%d' for hw encoder", pixfmts[1]);
+                    format_used = VideoFormat::pixelFormatFromFFmpeg(pixfmts[1]);
+                }
             }
         }
         if (format_used == VideoFormat::Format_Invalid) {
@@ -247,14 +258,14 @@ bool VideoEncoderFFmpegPrivate::open()
     applyOptionsForContext();
     AV_ENSURE_OK(avcodec_open2(avctx, codec, &dict), false);
     // from mpv ao_lavc
-    const int buffer_size = qMax<int>(qMax<int>(width*height*6+200, AV_INPUT_BUFFER_MIN_SIZE), sizeof(AVPicture));//??
+    // AVPicture 는 FFmpeg 5.0 에서 사라졌다. 원래도 뜻 없는 하한이라 64 로 둔다
+    const int buffer_size = qMax<int>(qMax<int>(width*height*6+200, AV_INPUT_BUFFER_MIN_SIZE), 64);
     buffer.resize(buffer_size);
     return true;
 }
 
 bool VideoEncoderFFmpegPrivate::close()
 {
-    AV_ENSURE_OK(avcodec_close(avctx), false);
     return true;
 }
 
@@ -368,12 +379,18 @@ bool VideoEncoderFFmpeg::encode(const VideoFrame &frame)
         }
 #endif //HAVE_AVHWCTX
     }
+    /*
+     * **패킷은 lavc 가 잡는다.**
+     *
+     * 옛 avcodec_encode_* 는 부르는 쪽이 준 버퍼에 써 줬다. 새 API 는 언제나
+     * 제가 잡아 주므로 d.buffer 를 미리 물려 봐야 무시된다. 대신 다 쓰고
+     * 놓아 줘야 한다 - Packet::fromAVPacket 이 av_packet_ref 로 제 참조를
+     * 따로 잡으므로 여기서 놓아도 안전하다.
+     */
     AVPacket pkt;
-    av_init_packet(&pkt);
-    pkt.data = (uint8_t*)d.buffer.constData();
-    pkt.size = d.buffer.size();
+    memset(&pkt, 0, sizeof(pkt));
     int got_packet = 0;
-    int ret = avcodec_encode_video2(d.avctx, &pkt, f.data(), &got_packet);
+    int ret = qtav_encode_frame(d.avctx, &pkt, f.data(), &got_packet);
     if (ret < 0) {
         qWarning("error avcodec_encode_video2: %s" ,av_err2str(ret));
         return false; //false
@@ -387,6 +404,8 @@ bool VideoEncoderFFmpeg::encode(const VideoFrame &frame)
     }
    // qDebug("enc avpkt.pts: %lld, dts: %lld.", pkt.pts, pkt.dts);
     d.packet = Packet::fromAVPacket(&pkt, av_q2d(d.avctx->time_base));
+    // fromAVPacket 이 제 참조를 잡았다. 우리 몫은 여기서 놓는다
+    av_packet_unref(&pkt);
    // qDebug("enc packet.pts: %.3f, dts: %.3f.", d.packet.pts, d.packet.dts);
     return true;
 }

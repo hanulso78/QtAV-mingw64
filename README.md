@@ -31,8 +31,81 @@ QtAV can meet your most demands
 - Multiple video outputs for 1 player
 - Video eq(software and OpenGL): brightness, contrast, saturation, hue
 - QML support. Most playback APIs are compatible with QtMultimedia module
-- Compatibility: QtAV can be built with Qt4 and Qt5 and Qt6, FFmpeg(>=1.0 & <=4.x) and [Libav](http://libav.org) (>=9.0). FFmpeg 4.4.5 release is recommended.
+- Compatibility: QtAV can be built with Qt4 and Qt5 and Qt6, FFmpeg(>=1.0, **including 5.x - 9.x**) and [Libav](http://libav.org) (>=9.0). See *FFmpeg 5.x - 9.x support* below.
 
+
+
+### FFmpeg 5.x - 9.x support
+
+Upstream QtAV targets FFmpeg 4.x. This fork was ported to build and run against
+modern FFmpeg (verified with **9.0**, libavcodec 63 / libavutil 61) while still
+building against the old versions.
+
+Removed functions whose meaning is unchanged are shimmed in
+`src/QtAV/private/AVCompat.h`. Everything whose **behaviour** changed - struct
+fields, packet ownership, context lifetime - was fixed at the call site instead:
+a macro that hides a behaviour change compiles fine and then quietly does the
+wrong thing at runtime.
+
+What changed, in short:
+
+- registration / iteration (`av_register_all`, `av_codec_next`, ...) - shimmed
+- channel layout: `channels` + `channel_layout` became one `AVChannelLayout`.
+  Read and written through the `QTAV_CH_LAYOUT` / `QTAV_SET_CH_LAYOUT` macros.
+  A stream whose container does not record a layout (`pcm_mulaw` in AVI, for
+  one) now arrives as `AV_CHANNEL_ORDER_UNSPEC`: `avformat_find_stream_info()`
+  used to guess one, and no longer does - the `ffmpeg` tool does its own
+  guessing and prints *Guessed Channel Layout*. `QTAV_CH_LAYOUT` therefore
+  derives a default layout from the channel count, and `AVDecoder` fills the
+  context in before opening it so decoded frames inherit it. Returning 0 here
+  makes `AudioFormat` invalid, which silently drops every decoded audio frame -
+  the video plays and there is simply no sound
+- codec capability arrays (`AVCodec::pix_fmts` and friends) - now queried with
+  `avcodec_get_supported_config()`. **They can be NULL meaning "no restriction"**,
+  so every first-element read is guarded now
+- decoding / encoding moved to send-receive. The encoder no longer writes into a
+  caller supplied buffer: lavc allocates the packet and the caller must unref it
+- `AVStream::codec` is gone. The demuxer now **owns** a context built from
+  `codecpar` for each stream; the muxer copies the encoder context into
+  `stream->codecpar`
+- `FF_PROFILE_*` renamed to `AV_PROFILE_*`
+- gone for good: pseudo palette, motion vector visualisation (`vismv`),
+  `AVInputFormat::read_seek`, `AVPicture`, libavresample
+
+#### Building
+
+    cmake -S . -B build
+    cmake --build build -j
+
+**Delete the CMake cache when switching FFmpeg versions.** `FFMPEG_DIR` and the
+include paths are cached, so an existing `build/CMakeCache.txt` keeps pointing at
+the old FFmpeg no matter what is installed.
+
+Only `${FFMPEG_DIR}/include` is added to the include path, never the per-library
+directories: `libavutil` contains `time.h`, `error.h`, `common.h`, `log.h`,
+`mem.h` and `file.h`, which shadow the system headers and break `<ctime>` for
+every file that includes a Qt header.
+
+CMake 4 is required to see `cmake_minimum_required(VERSION 3.16)`; the original
+2.8.11 fails to configure at all.
+
+Compiler warnings have been cleaned up (GCC 16 / Qt 6) and **`-fpermissive`
+is not used**.
+It was needed only for the return types FFmpeg 5.0 made const
+(`avcodec_find_*`, `av_find_input_format`, `av_guess_format`); those variables
+are const now. Please fix the declaration rather than turning the flag back on -
+with it enabled a new const violation is only a warning among many.
+
+Two smaller things the flag used to hide:
+
+- the `avio_alloc_context()` write callback takes a `const uint8_t*`. FFmpeg
+  added that in 7.1 but kept it behind `FF_API_AVIO_WRITE_NONCONST` until
+  libavformat 62, so the guard here is `LIBAVFORMAT_VERSION_MAJOR >= 62`, not
+  the 7.1 version
+- `QByteArray::constData()` cast to a writable pointer does not detach. Where
+  the array is shared - or is a `fromRawData` view onto a decoded frame, as in
+  `AudioOutput::receiveData()` - writing through it corrupts somebody else's
+  buffer. Use `data()`
 
 ### Extensible Framework
 
@@ -44,10 +117,16 @@ QtAV can meet your most demands
 #### Requirements
     
     pacman -S mingw-w64-x86_64-qt6
+    pacman -S mingw-w64-x86_64-ffmpeg      # 5.x - 9.x. the pinned ffmpeg4.4 package is no longer needed
     
 #### Build
 
-See the wiki [Build QtAV](https://github.com/wang-bin/QtAV/wiki/Build-QtAV) and [QtAV Build Configurations](https://github.com/wang-bin/QtAV/wiki/QtAV-Build-Configurations)
+This fork builds with CMake - see *[Building](#building)* above, and read the
+note about deleting the CMake cache when the FFmpeg version changes.
+
+The upstream wiki still applies to everything else:
+[Build QtAV](https://github.com/wang-bin/QtAV/wiki/Build-QtAV) and
+[QtAV Build Configurations](https://github.com/wang-bin/QtAV/wiki/QtAV-Build-Configurations)
 
 #### How To Write a Player
 

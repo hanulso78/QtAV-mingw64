@@ -57,16 +57,23 @@ int computeNotifyPrecision(qint64 duration, qreal fps)
 } // namespace Internal
 
 static bool correct_audio_channels(AVCodecContext *ctx) {
-    if (ctx->channels <= 0) {
-        if (ctx->channel_layout) {
-            ctx->channels = av_get_channel_layout_nb_channels(ctx->channel_layout);
+    /*
+     * 채널 수와 배치 중 한쪽만 있으면 나머지를 채운다.
+     *
+     * FFmpeg 7.0 부터는 둘이 한 구조체라 한쪽을 넣으면 나머지가 따라온다.
+     * 그래도 이 함수는 남긴다 - 둘 다 비어 있는 스트림에서 무엇이 없는지
+     * 판단하는 자리가 여기뿐이다. 매크로가 옛 FFmpeg 도 같이 덮는다.
+     */
+    if (QTAV_NB_CHANNELS(ctx) <= 0) {
+        if (QTAV_CH_LAYOUT(ctx)) {
+            QTAV_SET_CH_LAYOUT(ctx, QTAV_CH_LAYOUT(ctx));
         }
     } else {
-        if (!ctx->channel_layout) {
-            ctx->channel_layout = av_get_default_channel_layout(ctx->channels);
+        if (!QTAV_CH_LAYOUT(ctx)) {
+            QTAV_SET_NB_CHANNELS(ctx, QTAV_NB_CHANNELS(ctx));
         }
     }
-    return ctx->channel_layout > 0 && ctx->channels > 0;
+    return QTAV_CH_LAYOUT(ctx) > 0 && QTAV_NB_CHANNELS(ctx) > 0;
 }
 
 AVPlayer::Private::Private()
@@ -174,7 +181,7 @@ AVPlayer::Private::~Private() {
 
 bool AVPlayer::Private::checkSourceChange()
 {
-    if (current_source.type() == QVariant::String)
+    if (current_source.typeId() == QMetaType::QString)
         return demuxer.fileName() != current_source.toString();
     if (current_source.canConvert<QIODevice*>())
         return demuxer.ioDevice() != current_source.value<QIODevice*>();
@@ -234,7 +241,7 @@ void AVPlayer::Private::initStatistics()
 void AVPlayer::Private::initBaseStatistics()
 {
     statistics.reset();
-    statistics.url = current_source.type() == QVariant::String ? current_source.toString() : QString();
+    statistics.url = current_source.typeId() == QMetaType::QString ? current_source.toString() : QString();
     statistics.start_time = QTime(0, 0, 0).addMSecs(int(demuxer.startTime()));
     statistics.duration = QTime(0, 0, 0).addMSecs((int)demuxer.duration());
     AVFormatContext *fmt_ctx = demuxer.formatContext();
@@ -306,10 +313,10 @@ void AVPlayer::Private::initAudioStatistics(int s)
     }
     correct_audio_channels(avctx);
     statistics.audio_only.block_align = avctx->block_align;
-    statistics.audio_only.channels = avctx->channels;
+    statistics.audio_only.channels = QTAV_NB_CHANNELS(avctx);
     char cl[128]; //
     // nb_channels -1: will use av_get_channel_layout_nb_channels
-    av_get_channel_layout_string(cl, sizeof(cl), avctx->channels, avctx->channel_layout);
+    av_get_channel_layout_string(cl, sizeof(cl), QTAV_NB_CHANNELS(avctx), (uint64_t)QTAV_CH_LAYOUT(avctx));
     statistics.audio_only.channel_layout = QLatin1String(cl);
     statistics.audio_only.sample_fmt = QLatin1String(av_get_sample_fmt_name(avctx->sample_fmt));
     statistics.audio_only.frame_size = avctx->frame_size;
@@ -337,7 +344,7 @@ void AVPlayer::Private::initVideoStatistics(int s)
     statistics.video_only.width = avctx->width;
     statistics.video_only.rotate = 0;
 #if AV_MODULE_CHECK(LIBAVFORMAT, 55, 18, 0, 39, 100)
-    quint8 *sd = av_stream_get_side_data(demuxer.formatContext()->streams[s], AV_PKT_DATA_DISPLAYMATRIX, NULL);
+    quint8 *sd = qtav_stream_side_data(demuxer.formatContext()->streams[s], AV_PKT_DATA_DISPLAYMATRIX, NULL);
     if (sd) {
         double r = av_display_rotation_get((qint32*)sd);
         if (!qIsNaN(r))
@@ -381,16 +388,16 @@ bool AVPlayer::Private::setupAudioThread(AVPlayer *player)
     adec->setCodecContext(avctx);
     adec->setOptions(ac_opt);
     if (!adec->open()) {
-        AVError e(AVError::AudioCodecNotFound);
-        qWarning() << e.string();
-        emit player->error(e);
+        // adec 의 error() 는 위에서 player 로 이어 놨다. 여기서 또 내면
+        // 자세한 이유가 일반적인 "코덱 없음" 으로 덮여 화면에서 사라진다
+        qWarning("failed to open audio decoder");
         return false;
     }
     correct_audio_channels(avctx);
     AudioFormat af;
     af.setSampleRate(avctx->sample_rate);
     af.setSampleFormatFFmpeg(avctx->sample_fmt);
-    af.setChannelLayoutFFmpeg(avctx->channel_layout);
+    af.setChannelLayoutFFmpeg(QTAV_CH_LAYOUT(avctx));
     if (!af.isValid()) {
         qWarning("invalid audio format. audio stream will be disabled");
         return false;
@@ -411,8 +418,8 @@ bool AVPlayer::Private::setupAudioThread(AVPlayer *player)
 #if !USE_AUDIO_FRAME
     adec->resampler()->inAudioFormat().setSampleFormatFFmpeg(avctx->sample_fmt);
     adec->resampler()->inAudioFormat().setSampleRate(avctx->sample_rate);
-    adec->resampler()->inAudioFormat().setChannels(avctx->channels);
-    adec->resampler()->inAudioFormat().setChannelLayoutFFmpeg(avctx->channel_layout);
+    adec->resampler()->inAudioFormat().setChannels(QTAV_NB_CHANNELS(avctx));
+    adec->resampler()->inAudioFormat().setChannelLayoutFFmpeg(QTAV_CH_LAYOUT(avctx));
 #endif
     if (audio_track < 0)
         return true;
@@ -471,7 +478,13 @@ QVariantList AVPlayer::Private::getTracksInfo(AVDemuxer *demuxer, AVDemuxer::Str
         t[QStringLiteral("stream_index")] = QVariant(s);
 
         AVStream *stream = demuxer->formatContext()->streams[s];
+#if LIBAVFORMAT_VERSION_INT >= AV_VERSION_INT(57, 33, 100)
+        // AVStream::codec 은 없어졌다. 여기서 보는 것(코덱 종류, extradata)은
+        // 이름 그대로 codecpar 에 있다
+        const AVCodecParameters *ctx = stream->codecpar;
+#else
         AVCodecContext *ctx = stream->codec;
+#endif
         if (ctx) {
             const AVCodecDescriptor* codec_desc = avcodec_descriptor_get(ctx->codec_id);
             if (codec_desc)

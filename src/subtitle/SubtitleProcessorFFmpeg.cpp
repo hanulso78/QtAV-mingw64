@@ -250,7 +250,7 @@ bool SubtitleProcessorFFmpeg::processHeader(const QByteArray &codec, const QByte
     if (codec_ctx) {
         avcodec_free_context(&codec_ctx);
     }
-    AVCodec *c = avcodec_find_decoder_by_name(codec.constData());
+    const AVCodec *c = avcodec_find_decoder_by_name(codec.constData());
     if (!c) {
         qDebug("subtitle avcodec_descriptor_get_by_name %s", codec.constData());
         const AVCodecDescriptor *desc = avcodec_descriptor_get_by_name(codec.constData());
@@ -311,7 +311,7 @@ SubtitleFrame SubtitleProcessorFFmpeg::processLine(const QByteArray &data, qreal
         return f;
     }
     AVPacket packet;
-    av_init_packet(&packet);
+    qtav_packet_init(&packet);
     packet.size = data.size();
     packet.data = (uint8_t*)data.constData();
     /*
@@ -371,14 +371,21 @@ bool SubtitleProcessorFFmpeg::processSubtitle()
         qWarning("no subtitle stream found");
         return false;
     }
+    /*
+     * **빌려 온다. 주인은 데먹서(m_reader)다.**
+     *
+     * 그래서 이 함수의 어느 길로 나가든 codec_ctx 를 0 으로 두고 나가야 한다.
+     * 들고 나가면 소멸자와 위쪽 process() 가 남의 것을 놓아 버린다.
+     */
     codec_ctx = m_reader.subtitleCodecContext();
-    AVCodec *dec = avcodec_find_decoder(codec_ctx->codec_id);
+    const AVCodec *dec = avcodec_find_decoder(codec_ctx->codec_id);
     const AVCodecDescriptor *dec_desc = avcodec_descriptor_get(codec_ctx->codec_id);
     if (!dec) {
         if (dec_desc)
             qWarning("Failed to find subtitle codec %s", dec_desc->name);
         else
             qWarning("Failed to find subtitle codec %d", codec_ctx->codec_id);
+        codec_ctx = 0;
         return false;
     }
     qDebug("found subtitle decoder '%s'", dec_desc->name);
@@ -386,6 +393,7 @@ bool SubtitleProcessorFFmpeg::processSubtitle()
 #ifdef AV_CODEC_PROP_TEXT_SUB
     if (dec_desc && !(dec_desc->props & AV_CODEC_PROP_TEXT_SUB)) {
         qWarning("Only text based subtitles are currently supported");
+        codec_ctx = 0;
         return false;
     }
 #endif
@@ -394,6 +402,7 @@ bool SubtitleProcessorFFmpeg::processSubtitle()
     if (ret < 0) {
         qWarning("open subtitle codec error: %s", av_err2str(ret));
         av_dict_free(&codec_opts);
+        codec_ctx = 0;
         return false;
     }
     while (!m_reader.atEnd()) {
@@ -409,7 +418,17 @@ bool SubtitleProcessorFFmpeg::processSubtitle()
         if (frame.isValid())
             m_frames.append(frame);
     }
-    avcodec_close(codec_ctx);
+
+    /*
+     * **놓아 주면 안 된다. 우리 것이 아니다.**
+     *
+     * 위에서 m_reader.subtitleCodecContext() 로 **빌려 온** 문맥이다. 주인은
+     * 데먹서이고 unload() 가 놓는다. 여기서 free 하면 그 뒤 unload() 가 같은
+     * 포인터를 또 놓아 죽는다.
+     *
+     * 예전에는 avcodec_close() 로 닫기만 했으므로 이 자리가 성립했다.
+     * 그 함수가 없어졌다고 free 로 바꾸면 소유권이 달라진다.
+     */
     codec_ctx = 0;
     return true;
 }

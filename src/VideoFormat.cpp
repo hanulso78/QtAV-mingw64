@@ -702,6 +702,13 @@ bool VideoFormat::hasPalette() const
 
 bool VideoFormat::isPseudoPaletted() const
 {
+    /*
+     * 플래그가 0 이면(FFmpeg 5.0 이상) **언제나 거짓이어야 한다.**
+     * 그냥 두면 (flags & 0) == 0 이 참이 되어 모든 형식이 유사 팔레트가 된다.
+     */
+    if (AV_PIX_FMT_FLAG_PSEUDOPAL == 0)
+        return false;
+
     return (d->flags() & AV_PIX_FMT_FLAG_PSEUDOPAL) == AV_PIX_FMT_FLAG_PSEUDOPAL;
 }
 

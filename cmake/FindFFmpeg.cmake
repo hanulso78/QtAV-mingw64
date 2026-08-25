@@ -125,8 +125,21 @@ if(NOT FFMPEG_LIBRARIES)
     FIND_COMPONENT(AVDEVICE   libavdevice   avdevice   libavdevice/avdevice.h)
     FIND_COMPONENT(AVUTIL     libavutil     avutil     libavutil/avutil.h)
     FIND_COMPONENT(SWSCALE    libswscale    swscale    libswscale/swscale.h)
-    FIND_COMPONENT(POSTPROC   libpostproc   postproc   libpostproc/postprocess.h)
-    FIND_COMPONENT(AVRESAMPLE libavresample avresample libavresample/avresample.h)
+    # libpostproc 은 별도 패키지라 없는 배포판이 많다(MSYS2 가 그렇다).
+    # 아래 avresample 과 같은 까닭으로 달라고 한 경우에만 찾는다.
+    LIST(FIND FFmpeg_FIND_COMPONENTS POSTPROC _ffmpeg_want_postproc)
+    IF(NOT _ffmpeg_want_postproc EQUAL -1)
+        FIND_COMPONENT(POSTPROC   libpostproc   postproc   libpostproc/postprocess.h)
+    ENDIF()
+    # libavresample 은 FFmpeg 4.0 에서 없어졌다.
+    #
+    # 그냥 찾으면 FIND_PATH 가 캐시에 AVRESAMPLE_INCLUDE_DIRS-NOTFOUND 를 박아 두고,
+    # 설정 요약에 못 찾은 것으로 올라온다. 아무도 안 쓰는데 찾을 이유가 없으므로
+    # **달라고 한 경우에만** 찾는다. 안 찾으면 AVRESAMPLE_FOUND 가 그냥 거짓이 된다.
+    LIST(FIND FFmpeg_FIND_COMPONENTS AVRESAMPLE _ffmpeg_want_avresample)
+    IF(NOT _ffmpeg_want_avresample EQUAL -1)
+        FIND_COMPONENT(AVRESAMPLE libavresample avresample libavresample/avresample.h)
+    ENDIF()
     FIND_COMPONENT(SWRESAMPLE libswresample swresample libswresample/swresample.h)
 
     # Check if the required components were found and add their stuff to the FFMPEG_* vars.
@@ -172,7 +185,8 @@ ENDIF()
 
 # Now set the non-cached _FOUND vars for the components.
 
-FOREACH(_component AVCODEC AVDEVICE AVFILTER AVFORMAT AVUTIL POSTPROCESS SWSCALE AVRESAMPLE SWRESAMPLE)
+# POSTPROCESS 가 아니라 POSTPROC 다. 위 FIND_COMPONENT 와 이름이 어긋나 있었다
+FOREACH(_component AVCODEC AVDEVICE AVFILTER AVFORMAT AVUTIL POSTPROC SWSCALE AVRESAMPLE SWRESAMPLE)
 
     SET_COMPONENT_FOUND(${_component})
 

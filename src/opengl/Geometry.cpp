@@ -71,17 +71,17 @@ void Geometry::setIndexValue(int index, int value)
 {
     switch (indexType()) {
     case TypeU8: {
-        quint8* d = (quint8*)m_idata.constData();
+        quint8* d = (quint8*)m_idata.data();
         *(d+index) = value;
     }
         break;
     case TypeU16: {
-        quint16* d = (quint16*)m_idata.constData();
+        quint16* d = (quint16*)m_idata.data();
         *(d+index) = value;
     }
         break;
     case TypeU32: {
-        quint32* d = (quint32*)m_idata.constData();
+        quint32* d = (quint32*)m_idata.data();
         *(d+index) = value;
     }
         break;
@@ -95,21 +95,21 @@ void Geometry::setIndexValue(int index, int v1, int v2, int v3)
     // TODO: *(d + 3*index), *(d + 3*index + 1), *(d + 3*index + 2)
     switch (indexType()) {
     case TypeU8: {
-        quint8* d = (quint8*)m_idata.constData();
+        quint8* d = (quint8*)m_idata.data();
         *(d+index++) = v1;
         *(d+index++) = v2;
         *(d+index++) = v2;
     }
         break;
     case TypeU16: {
-        quint16* d = (quint16*)m_idata.constData();
+        quint16* d = (quint16*)m_idata.data();
         *(d+index++) = v1;
         *(d+index++) = v2;
         *(d+index++) = v3;
     }
         break;
     case TypeU32: {
-        quint32* d = (quint32*)m_idata.constData();
+        quint32* d = (quint32*)m_idata.data();
         *(d+index++) = v1;
         *(d+index++) = v2;
         *(d+index++) = v3;
@@ -138,17 +138,17 @@ void Geometry::dumpIndexData()
 {
     switch (indexType()) {
     case TypeU8: {
-        quint8* d = (quint8*)m_idata.constData();
+        quint8* d = (quint8*)m_idata.data();
         for (int i = 0; i < m_icount; ++i) printf("%u, ", *(d+i));
     }
         break;
     case TypeU16: {
-        quint16* d = (quint16*)m_idata.constData();
+        quint16* d = (quint16*)m_idata.data();
         for (int i = 0; i < m_icount; ++i) printf("%u, ", *(d+i));
     }
         break;
     case TypeU32: {
-        quint32* d = (quint32*)m_idata.constData();
+        quint32* d = (quint32*)m_idata.data();
         for (int i = 0; i < m_icount; ++i) printf("%u, ", *(d+i));
     }
         break;
@@ -181,7 +181,7 @@ void Geometry::allocate(int nbVertex, int nbIndex)
     default:
         break;
     }
-    memset((void*)m_idata.constData(), 0, m_idata.size());
+    memset((void*)m_idata.data(), 0, m_idata.size());
 }
 
 bool Geometry::compare(const Geometry *other) const
@@ -228,14 +228,14 @@ void TexturedGeometry::setPoint(int index, const QPointF &p, const QPointF &tp, 
 
 void TexturedGeometry::setGeometryPoint(int index, const QPointF &p)
 {
-    float *v = (float*)(m_vdata.constData() + index*stride());
+    float *v = (float*)(m_vdata.data() + index*stride());
     *v = p.x();
     *(v+1) = p.y();
 }
 
 void TexturedGeometry::setTexturePoint(int index, const QPointF &tp, int texIndex)
 {
-    float *v = (float*)(m_vdata.constData() + index*stride() + (texIndex+1)*2*sizeof(float));
+    float *v = (float*)(m_vdata.data() + index*stride() + (texIndex+1)*2*sizeof(float));
     *v = tp.x();
     *(v+1) = tp.y();
 }
@@ -366,7 +366,7 @@ void Sphere::create()
     }
 
     // TODO: use geo_rect?
-    float *vd = (float*)m_vdata.constData();
+    float *vd = (float*)m_vdata.data();
     const float dTheta = M_PI*2.0/float(ru);
     const float dPhi = M_PI/float(rv);
     //const float du = 1.0f/float(ru);

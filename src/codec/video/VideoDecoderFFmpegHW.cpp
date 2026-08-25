@@ -84,7 +84,7 @@ static int ffmpeg_get_va_buffer(struct AVCodecContext *c, AVFrame *ff)//vlc_va_t
     //ff->reordered_opaque = c->reordered_opaque; //TODO: dxva?
     ff->opaque = 0;
 #if !AV_MODULE_CHECK(LIBAVCODEC, 54, 34, 0, 79, 101)
-    ff->pkt_pts = c->pkt ? c->pkt->pts : AV_NOPTS_VALUE;
+    ff->pts = c->pkt ? c->pkt->pts : AV_NOPTS_VALUE;
 #endif
 #if LIBAVCODEC_VERSION_MAJOR < 54
     ff->age = 256*256*256*64;
@@ -113,7 +113,10 @@ static void ffmpeg_release_va_buffer(struct AVCodecContext *c, AVFrame *ff)
 bool VideoDecoderFFmpegHWPrivate::prepare()
 {
     //// From vlc begin
+#if LIBAVCODEC_VERSION_MAJOR < 59
+    // FFmpeg 5.0 에서 사라졌다. 그 동작이 기본이 되어 끌 수도 없다
     codec_ctx->thread_safe_callbacks = true; //?
+#endif
     codec_ctx->thread_count = threads;
 #ifdef _MSC_VER
 #pragma warning(disable:4065) //vc: switch has default but no case
@@ -328,7 +331,7 @@ VideoFrame VideoDecoderFFmpegHW::copyToFrame(const VideoFormat& fmt, int surface
         // TODO: buffer pool and create VideoFrame when needed to avoid copy? also for other va
         frame = frame.clone();
     }
-    frame.setTimestamp(double(d.frame->pkt_pts)/1000.0);
+    frame.setTimestamp(double(d.frame->best_effort_timestamp)/1000.0);
     frame.setDisplayAspectRatio(d.getDAR(d.frame));
     d.updateColorDetails(&frame);
     return frame;

@@ -1021,7 +1021,7 @@ void MainWindow::mousePressEvent(QMouseEvent *e)
 {
     if (!mControlOn)
         return;
-    mGlobalMouse = e->globalPos();
+    mGlobalMouse = e->globalPosition().toPoint();
 }
 
 void MainWindow::mouseMoveEvent(QMouseEvent *e)

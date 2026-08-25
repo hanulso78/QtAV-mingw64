@@ -24,13 +24,16 @@
 #include <QWidget>
 #include <QUrl>
 
+// 시그널 인자로 쓰므로 moc 가 완전한 형을 봐야 한다.
+// 전방선언만 두면 GCC 가 -Wsfinae-incomplete 로 짚는다
+#include <QtAV/AVError.h>
+
 QT_BEGIN_NAMESPACE
 class QWidgetAction;
 class QToolButton;
 QT_END_NAMESPACE
 namespace QtAV {
 class AudioOutput;
-class AVError;
 class AVPlayer;
 class AVClock;
 class VideoRenderer;

@@ -1,6 +1,15 @@
-cmake_minimum_required(VERSION 2.8.11 FATAL_ERROR)
+# CMake 4 는 3.5 미만 호환을 없앴다. 2.8.11 로 두면 configure 조차 안 된다.
+# 3.16 은 Qt6 가 요구하는 최소값이기도 하다.
+cmake_minimum_required(VERSION 3.16 FATAL_ERROR)
 
 project(QTAV)
+
+# 빌드 타입을 안 주면 최적화도 NDEBUG 도 안 걸린다. 단일 설정 생성기에서는
+# 조용히 그렇게 되므로 기본을 정해 둔다.
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "build type" FORCE)
+  message(STATUS "CMAKE_BUILD_TYPE not set - defaulting to Release")
+endif()
 
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
@@ -12,6 +21,10 @@ set(QTAV_PATCH 0)
 set(PROJECT_VERSION ${QTAV_MAJOR}.${QTAV_MINOR}.${QTAV_PATCH})
 set(SO_VERSION ${QTAV_MAJOR})
 
+# Qt6 는 C++17 이 필요하다. REQUIRED 만 켜 두고 표준을 안 정해 놨었다
+if(NOT DEFINED CMAKE_CXX_STANDARD)
+  set(CMAKE_CXX_STANDARD 17)
+endif()
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
@@ -32,21 +45,35 @@ execute_process(COMMAND uname OUTPUT_VARIABLE uname)
 if (uname MATCHES "^MSYS" OR uname MATCHES "^MINGW")
 	execute_process(COMMAND cygpath -m / OUTPUT_VARIABLE MSYS_ROOT OUTPUT_STRIP_TRAILING_WHITESPACE)
 	message(${MSYS_ROOT})
-	set(FFMPEG_DIR ${MSYS_ROOT}mingw64 CACHE PATH "path to the ffmpeg build (support up to version 4)")
-	set(CMAKE_CXX_FLAGS_RELEASE "-fpermissive")
-	set(CMAKE_CXX_FLAGS_DEBUG "-fpermissive")
+	set(FFMPEG_DIR ${MSYS_ROOT}mingw64 CACHE PATH "path to the ffmpeg build")
+	# -fpermissive 는 뺐다. FFmpeg 5.0 에서 const 가 된 반환형(avcodec_find_*,
+	# av_find_input_format, av_guess_format)을 받는 자리를 전부 const 로 고쳤다.
+	# 다시 켜야 할 것 같으면 그 자리를 고치는 게 맞다 - 켜 두면 새로 들어온
+	# const 위반이 경고로 묻힌다.
+	#
+	# 플래그는 **덮어쓰지 않고 붙인다.** 통째로 넣으면 -O2 와 -DNDEBUG 가
+	# 날아가 릴리스가 최적화 없이 빌드된다.
 else()
-	set(FFMPEG_DIR ${CMAKE_CURRENT_SOURCE_DIR}/3rd/ffmpeg CACHE PATH "path to the ffmpeg build (support up to version 4)")
+	set(FFMPEG_DIR ${CMAKE_CURRENT_SOURCE_DIR}/3rd/ffmpeg CACHE PATH "path to the ffmpeg build")
 endif()
 
+# **하위 디렉터리를 인클루드 경로에 넣으면 안 된다.**
+#
+# libavutil 안에는 time.h, error.h, common.h, log.h, mem.h, file.h 가 있다.
+# 그 디렉터리가 -I 로 들어가면 표준 <time.h> 자리에 FFmpeg 것이 잡혀서,
+# <ctime> 이 clock_t / time / mktime 을 못 찾고 무너진다(GCC 16 + Qt6 의
+# <chrono> 가 <ctime> 을 타고 들어온다).
+#
+# FFmpeg 은 <libavutil/time.h> 로 부르는 규약이고 QtAV 도 그렇게 쓴다.
+# 그러므로 필요한 것은 include 하나뿐이다.
 set(FFMPEG_INCLUDE_DIRS     ${FFMPEG_DIR}/include)
-set(AVCODEC_INCLUDE_DIRS    ${FFMPEG_DIR}/include/libavcodec)
-set(AVDEVICE_INCLUDE_DIRS   ${FFMPEG_DIR}/include/libavdevice)
-set(AVFILTER_INCLUDE_DIRS   ${FFMPEG_DIR}/include/libavfilter)
-set(AVFORMAT_INCLUDE_DIRS   ${FFMPEG_DIR}/include/libavformat)
-set(AVUTIL_INCLUDE_DIRS     ${FFMPEG_DIR}/include/libavutil)
-set(SWSCALE_INCLUDE_DIRS    ${FFMPEG_DIR}/include/libswscale)
-set(SWRESAMPLE_INCLUDE_DIRS ${FFMPEG_DIR}/include/libswresample)
+set(AVCODEC_INCLUDE_DIRS    ${FFMPEG_DIR}/include)
+set(AVDEVICE_INCLUDE_DIRS   ${FFMPEG_DIR}/include)
+set(AVFILTER_INCLUDE_DIRS   ${FFMPEG_DIR}/include)
+set(AVFORMAT_INCLUDE_DIRS   ${FFMPEG_DIR}/include)
+set(AVUTIL_INCLUDE_DIRS     ${FFMPEG_DIR}/include)
+set(SWSCALE_INCLUDE_DIRS    ${FFMPEG_DIR}/include)
+set(SWRESAMPLE_INCLUDE_DIRS ${FFMPEG_DIR}/include)
 
 set(AVCODEC_LIBRARIES       ${FFMPEG_DIR}/lib/libavcodec.dll.a)
 set(AVDEVICE_LIBRARIES      ${FFMPEG_DIR}/lib/libavdevice.dll.a)

@@ -96,14 +96,11 @@ bool AudioDecoderFFmpeg::decode(const Packet &packet)
     int got_frame_ptr = 0;
     int ret = 0;
     if (packet.isEOF()) {
-        AVPacket eofpkt;
-        av_init_packet(&eofpkt);
-        eofpkt.data = NULL;
-        eofpkt.size = 0;
-        ret = avcodec_decode_audio4(d.codec_ctx, d.frame, &got_frame_ptr, &eofpkt);
+        // NULL 이 비우기 신호다. 예전에는 크기 0 짜리 패킷을 넣었다
+        ret = qtav_decode_frame(d.codec_ctx, d.frame, &got_frame_ptr, NULL);
     } else {
     // const AVPacket*: ffmpeg >= 1.0. no libav
-        ret = avcodec_decode_audio4(d.codec_ctx, d.frame, &got_frame_ptr, (AVPacket*)packet.asAVPacket());
+        ret = qtav_decode_frame(d.codec_ctx, d.frame, &got_frame_ptr, packet.asAVPacket());
     }
     d.undecoded_size = qMin(packet.data.size() - ret, packet.data.size());
     if (ret == AVERROR(EAGAIN)) {
@@ -134,7 +131,7 @@ AudioFrame AudioDecoderFFmpeg::frame()
     DPTR_D(AudioDecoderFFmpeg);
     AudioFormat fmt;
     fmt.setSampleFormatFFmpeg(d.frame->format);
-    fmt.setChannelLayoutFFmpeg(d.frame->channel_layout);
+    fmt.setChannelLayoutFFmpeg(QTAV_CH_LAYOUT(d.frame));
     fmt.setSampleRate(d.frame->sample_rate);
     if (!fmt.isValid()) {// need more data to decode to get a frame
         return AudioFrame();
@@ -145,7 +142,8 @@ AudioFrame AudioDecoderFFmpeg::frame()
     f.setBytesPerLine(d.frame->linesize[0], 0); // for correct alignment
     f.setSamplesPerChannel(d.frame->nb_samples);
     // TODO: ffplay check AVFrame.pts, pkt_pts, last_pts+nb_samples. move to AudioFrame::from(AVFrame*)
-    f.setTimestamp((double)d.frame->pkt_pts/1000.0);
+    // pkt_pts 는 FFmpeg 4.0 에서 사라졌다. 그 자리가 best_effort_timestamp 다
+    f.setTimestamp((double)d.frame->best_effort_timestamp/1000.0);
     f.setAudioResampler(d.resampler); // TODO: remove. it's not safe if frame is shared. use a pool or detach if ref >1
     return f;
 }

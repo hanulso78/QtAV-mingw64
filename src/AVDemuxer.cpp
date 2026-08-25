@@ -21,6 +21,7 @@
 #include "QtAV/AVDemuxer.h"
 #include "QtAV/MediaIO.h"
 #include "QtAV/private/AVCompat.h"
+#include <QtCore/QHash>
 #include <QtCore/QMutex>
 #include <QtCore/QStringList>
 #include <QtCore/QIODevice>
@@ -226,7 +227,54 @@ public:
     }
     void applyOptionsForDict();
     void applyOptionsForContext();
+    /*
+     * 스트림의 코덱 문맥.
+     *
+     * FFmpeg 5.0 에서 AVStream::codec 이 없어졌다. 예전에는 lavf 가 만들어 둔 것을
+     * **빌려 쓰기만** 했지만, 이제는 codecpar 에서 우리가 만들어야 하고 따라서
+     * **놓아 주는 것도 우리 몫**이다. 스트림 번호로 캐시해 두고 resetStreams 에서
+     * 한꺼번에 놓는다 - 부르는 쪽이 같은 스트림을 여러 번 묻기 때문이다.
+     */
+    AVCodecContext* streamCodecContext(int s) {
+        if (!format_ctx || s < 0 || s >= (int)format_ctx->nb_streams)
+            return 0;
+
+#if LIBAVFORMAT_VERSION_MAJOR >= 59
+        AVCodecContext *c = stream_ctx.value(s, (AVCodecContext*)0);
+        if (c)
+            return c;
+
+        c = avcodec_alloc_context3(NULL);
+        if (!c)
+            return 0;
+
+        if (avcodec_parameters_to_context(c, format_ctx->streams[s]->codecpar) < 0) {
+            avcodec_free_context(&c);
+            return 0;
+        }
+
+        // 이게 없으면 디코더가 패킷의 pts 를 엉뚱한 단위로 읽는다
+        c->pkt_timebase = format_ctx->streams[s]->time_base;
+
+        stream_ctx.insert(s, c);
+        return c;
+#else
+        return format_ctx->streams[s]->codec;
+#endif
+    }
+
+    void freeStreamContexts() {
+#if LIBAVFORMAT_VERSION_MAJOR >= 59
+        for (QHash<int, AVCodecContext*>::iterator it = stream_ctx.begin();
+                it != stream_ctx.end(); ++it) {
+            avcodec_free_context(&it.value());
+        }
+#endif
+        stream_ctx.clear();
+    }
+
     void resetStreams() {
+        freeStreamContexts();
         stream = -1;
         if (media_changed)
             astream = vstream = sstream = StreamInfo();
@@ -266,7 +314,12 @@ public:
         if (format_ctx->pb)
             s |= !!format_ctx->pb->seekable;
         // format.read_seek: time seeking. For example, seeking on hls stream steps: find segment, read packet in segment and drop until desired pts got
+#if LIBAVFORMAT_VERSION_MAJOR < 59
+        // AVInputFormat 의 속은 FFmpeg 5.0 에서 비공개가 됐다. 밖에서는 못 본다.
+        // 시간 탐색이 되는지는 열어 보기 전에는 알 수 없으므로, 이제 바이트
+        // 탐색 여부만 보고 판단한다 - 못 하는 것을 된다고 하는 쪽이 더 나쁘다.
         s |= format_ctx->iformat->read_seek || format_ctx->iformat->read_seek2;
+#endif
         return s;
     }
     // set wanted_xx_stream. call openCodecs() to read new stream frames
@@ -291,7 +344,7 @@ public:
     //copy the info, not parse the file when constructed, then need member vars
     QString file;
     QString file_orig;
-    AVInputFormat *input_format;
+    const AVInputFormat *input_format;
     QString format_forced;
     MediaIO *input;
 
@@ -313,6 +366,9 @@ public:
         int index, wanted_index; // index in a kind of streams
         AVCodecContext *avctx;
     } StreamInfo;
+
+    // 스트림 번호 -> 우리가 만든 코덱 문맥. streamCodecContext 주석 참고
+    QHash<int, AVCodecContext*> stream_ctx;
     StreamInfo astream, vstream, sstream;
 
     AVDemuxer::InterruptHandler *interrupt_hanlder;
@@ -446,7 +502,7 @@ bool AVDemuxer::readFrame()
     d->pkt = Packet();
     // no lock required because in AVDemuxThread read and seek are in the same thread
     AVPacket packet;
-    av_init_packet(&packet);
+    qtav_packet_init(&packet);
     d->interrupt_hanlder->begin(InterruptHandler::Read);
     int ret = av_read_frame(d->format_ctx, &packet); //0: ok, <0: error/end
     d->interrupt_hanlder->end();
@@ -624,11 +680,11 @@ bool AVDemuxer::seek(qint64 pos)
         qDebug("************seek to beginning. started = false");
         d->started = false; //???
         if (d->astream.avctx)
-            d->astream.avctx->frame_number = 0;
+            QTAV_FRAME_NUM(d->astream.avctx) = 0;
         if (d->vstream.avctx)
-            d->vstream.avctx->frame_number = 0; //TODO: why frame_number not changed after seek?
+            QTAV_FRAME_NUM(d->vstream.avctx) = 0; //TODO: why frame_number not changed after seek?
         if (d->sstream.avctx)
-            d->sstream.avctx->frame_number = 0;
+            QTAV_FRAME_NUM(d->sstream.avctx) = 0;
     }
     return true;
 }
@@ -1077,7 +1133,9 @@ AVCodecContext* AVDemuxer::audioCodecContext(int stream) const
         return d->astream.avctx;
     if (stream > (int)d->format_ctx->nb_streams)
         return 0;
-    AVCodecContext *avctx = d->format_ctx->streams[stream]->codec;
+    AVCodecContext *avctx = d->streamCodecContext(stream);
+    if (!avctx)
+        return 0;
     if (avctx->codec_type == AVMEDIA_TYPE_AUDIO)
         return avctx;
     return 0;
@@ -1089,7 +1147,9 @@ AVCodecContext* AVDemuxer::videoCodecContext(int stream) const
         return d->vstream.avctx;
     if (stream > (int)d->format_ctx->nb_streams)
         return 0;
-    AVCodecContext *avctx = d->format_ctx->streams[stream]->codec;
+    AVCodecContext *avctx = d->streamCodecContext(stream);
+    if (!avctx)
+        return 0;
     if (avctx->codec_type == AVMEDIA_TYPE_VIDEO)
         return avctx;
     return 0;
@@ -1101,7 +1161,9 @@ AVCodecContext* AVDemuxer::subtitleCodecContext(int stream) const
         return d->sstream.avctx;
     if (stream > (int)d->format_ctx->nb_streams)
         return 0;
-    AVCodecContext *avctx = d->format_ctx->streams[stream]->codec;
+    AVCodecContext *avctx = d->streamCodecContext(stream);
+    if (!avctx)
+        return 0;
     if (avctx->codec_type == AVMEDIA_TYPE_SUBTITLE)
         return avctx;
     return 0;
@@ -1183,14 +1245,14 @@ void AVDemuxer::Private::applyOptionsForDict()
         opt = options.value(QStringLiteral("avformat"));
     Internal::setOptionsToDict(opt, &dict);
 
-    if (opt.type() == QVariant::Map) {
+    if (opt.typeId() == QMetaType::QVariantMap) {
         QVariantMap avformat_dict(opt.toMap());
         if (avformat_dict.contains(QStringLiteral("format_whitelist"))) {
             const QString fmts(avformat_dict[QStringLiteral("format_whitelist")].toString());
             if (!fmts.contains(QLatin1Char(',')) && !fmts.isEmpty())
                 format_forced = fmts; // reset when media changed
         }
-    } else if (opt.type() == QVariant::Hash) {
+    } else if (opt.typeId() == QMetaType::QVariantHash) {
         QVariantHash avformat_dict(opt.toHash());
         if (avformat_dict.contains(QStringLiteral("format_whitelist"))) {
             const QString fmts(avformat_dict[QStringLiteral("format_whitelist")].toString());
@@ -1298,7 +1360,7 @@ bool AVDemuxer::Private::setStream(AVDemuxer::StreamType st, int streamValue)
     // don't touch wanted index
     si->stream = s;
     si->wanted_stream = streamValue;
-    si->avctx = format_ctx->streams[s]->codec;
+    si->avctx = streamCodecContext(s);
     has_attached_pic = !!(format_ctx->streams[s]->disposition & AV_DISPOSITION_ATTACHED_PIC);
     return true;
 }
@@ -1311,7 +1373,7 @@ bool AVDemuxer::Private::prepareStreams()
         return false;
     AVMediaType type = AVMEDIA_TYPE_UNKNOWN;
     for (unsigned int i = 0; i < format_ctx->nb_streams; ++i) {
-        type = format_ctx->streams[i]->codec->codec_type;
+        type = format_ctx->streams[i]->codecpar->codec_type;
         if (type == AVMEDIA_TYPE_VIDEO) {
             video_streams.push_back(i);
         } else if (type == AVMEDIA_TYPE_AUDIO) {
